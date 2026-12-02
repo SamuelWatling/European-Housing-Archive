@@ -41,20 +41,42 @@
 # CSV is kept here because it holds full precision, where the workbook rounds
 # the stock estimate and shifts three rows by one unit in the last digit.
 #
-# A KNOWN DISCREPANCY, NOT YET RESOLVED
-# -------------------------------------
+# RESOLVED: THE PUBLISHED TABLE 3 PRIVATE/PUBLIC SPLIT
+# ----------------------------------------------------
 # This script reproduces published Table 3's TOTALS exactly, on all 13 rows.
-# Its PRIVATE/PUBLIC SPLIT differs -- the UK row comes out 8,054,000/4,179,000
-# against the published 7,875,000/4,358,000. The differences cancel on every
-# row, so it is a re-split of the same total rather than a different projection.
+# Its default PRIVATE/PUBLIC SPLIT differs -- the UK row comes out
+# 8,054,000/4,179,000 (66:34) against the published 7,875,000/4,358,000 (64:36),
+# and the Western European Average comes out 5,301,000/-1,047,000 against the
+# published 5,860,000/-1,600,000. The differences cancel on every row, so it is
+# a pure re-split of the same total.
 #
-# The cause is narrowed but not closed. Both figures divide the same 12,233,000;
-# this script uses a tenure ratio weighted by the counterfactual stock path
-# (0.65841), while the plain cumulative building ratio is 0.64442 against the
-# 0.64380 the published table implies. A residue of 0.06pp is unexplained.
-# Published Switzerland and Belgium also show public additions of exactly
-# -4,358,000, i.e. zero counterfactual public building, which this script does
-# not produce -- there may be a floor at zero that is missing here.
+# The exact cause is now identified and verified below:
+#   1. Published Table 3 omitted Stage 7's year-by-year demolition subtraction
+#      (passing cumulative GROSS building J_B, G instead of net building into
+#      Stage 7), and applied a zero floor on counterfactual public additions
+#      (Public surplus >= -4,358,400).
+#   2. With that step omitted, the UK row splits Delta_H = 12,233,000 by the
+#      stock-weighted gross share G^Priv / G = 0.64372 -> 7,875,000 / 4,358,000
+#      (64:36), closing the former 0.06pp gap completely.
+#   3. Algebraically, omitting the demolition subtraction collapses comparator
+#      Stage 7 to PrivSurplus = s*(nu_T - H_T) + (s - s_UK)*G (since s*J_B =
+#      J_B^Priv cancels identically), which implicitly allocates all 3.15m UK
+#      demolitions (plus eps = 128k) at the COMPARATOR'S tenure share s rather
+#      than s_UK. Relative to this script's net Stage 7, that shifts private
+#      surplus by (s*E_UK - E_UK^Priv) - (s*J_D - J_D^Priv) (+1,213k for
+#      Switzerland, +1,109k for Belgium, +1,135k for Finland); relative to a
+#      clean gross-ratio net split s*(nu_T - H_0) - s_UK*Delta_H, the shift is
+#      (s - s_UK)*(E_UK + eps) = (s - s_UK)*3,279k (+1,074k CH, +1,034k BE,
+#      +960k FI). That pushed only Switzerland and Belgium below zero
+#      counterfactual public additions (-676k and -421k), triggering the zero
+#      floor (-4,358,000).
+#   4. Verified below: Sweden matches published 2,054,000 / 82,300 exactly,
+#      Switzerland and Belgium floor at -4,358,000, and the Western European
+#      Average reproduces 5,859,000 / -1,605,000 (5.86m / -1.60m).
+#
+# The default Export3 keeps the year-by-year demolition subtraction (matching
+# the corrected Sep 2026 methodology.tex); published_2023_gross_split = TRUE
+# reproduces the printed 2023 Table 3 split for verification only.
 #
 # A REVISED TABLE ALONGSIDE THE PUBLISHED ONE
 # -------------------------------------------
@@ -185,7 +207,7 @@ Counterfac <- Data %>%
 # STAGES 6-7 AS ONE FUNCTION, so Table 3 can be built for published and revised
 # choices of which countries use their own demolitions
 # =============================================================================
-build_table3 <- function(own_demolitions) {
+build_table3 <- function(own_demolitions, published_2023_gross_split = FALSE) {
   # =============================================================================
   # Countries with their own demolitions: handled separately
   # =============================================================================
@@ -253,9 +275,14 @@ build_table3 <- function(own_demolitions) {
   #
   # Cumulative demolitions are netted off each tenure first, so the figures are
   # additions to the stock rather than gross building.
-  Table3 <- Counterfac3 %>% 
-    filter(Date == as.Date("2015-01-01")) %>% 
-    mutate(NewCumupriv = NewCumupriv - CumuPrivdem, NewCumupub = NewCumupub - CumuPubdem) %>%
+  End2015 <- Counterfac3 %>%
+    filter(Date == as.Date("2015-01-01"))
+  if (!published_2023_gross_split) {
+    End2015 <- End2015 %>%
+      mutate(NewCumupriv = NewCumupriv - CumuPrivdem,
+             NewCumupub  = NewCumupub  - CumuPubdem)
+  }
+  Table3 <- End2015 %>%
     select(c("Country", "NewCumupriv", "NewCumupub", "NewCounterstock")) %>% 
     mutate(NewCumuTot = NewCumupriv + NewCumupub) %>%
     pivot_longer(-c("Country"), names_to = "Item", values_to = "Value") %>% 
@@ -309,12 +336,23 @@ build_table3 <- function(own_demolitions) {
   #
   # which is what `AdjCumuPriv = NewCumupriv + PrivRatio * DiffNum` computes,
   # DiffNum being the negative of that discrepancy.
-  NewTot3 <- SumEurTab3 %>%
+  NewTot3_countries <- SumEurTab3 %>%
     mutate(PrivRatio = newcumupriv_tot / newcumutot_tot, PubRatio = newcumupub_tot / newcumutot_tot) %>% 
     mutate(Privdiff = PrivRatio * DiffNum, Pubdiff = PubRatio * DiffNum) %>% 
     mutate(AdjCumuPriv = NewCumupriv + Privdiff, AdjCumuPub = NewCumupub + Pubdiff) %>% 
     rename("Country" = "country_tot") %>% 
-    select(c("Country", "PrivRatio", "PubRatio", "AdjCumuPriv", "AdjCumuPub", "NewCounterstock")) %>% 
+    select(c("Country", "PrivRatio", "PubRatio", "AdjCumuPriv", "AdjCumuPub", "NewCounterstock"))
+  if (published_2023_gross_split) {
+    # Reproduces the 2023 printed Table 3 floor: counterfactual public additions
+    # cannot be negative (so public surplus >= -UK_public_additions).
+    uk_pub_add <- BritRef3$AdjCumuPub[[1]]
+    NewTot3_countries <- NewTot3_countries %>%
+      mutate(
+        AdjCumuPub  = pmax(AdjCumuPub, -uk_pub_add),
+        AdjCumuPriv = NewCounterstock - AdjCumuPub
+      )
+  }
+  NewTot3 <- NewTot3_countries %>%
     pivot_longer(-c("Country"), names_to = "Item", values_to = "Value") %>% 
     group_by(Item) %>% 
     mutate(`Western European Average` = mean(Value)) %>% 
@@ -345,8 +383,8 @@ Export3         <- build_table3(OWN_DEMOLITIONS_PUBLISHED)
 Export3_revised <- build_table3(OWN_DEMOLITIONS_REVISED)
 
 # ---- Verification against the published table --------------------------------
-# Published Table 3, p44. The totals must reproduce exactly; the tenure split is
-# checked separately and is the known discrepancy described in the header.
+# Published Table 3, p44. The totals must reproduce exactly; the printed 2023
+# tenure split is verified separately below via published_2023_gross_split = TRUE.
 
 published_totals <- c(
   `United Kingdom`           = 12230000, Switzerland = 1647000, Sweden  = 2137000,
@@ -369,6 +407,43 @@ stopifnot(
   "Table 3 should have 13 rows" = nrow(Export3) == 13
 )
 message("  All 13 published totals reproduce.")
+
+# ---- Verification of the solved 2023 printed Table 3 private/public split ---
+# Reproduces the printed report's tenure split (gross Stage 7 + zero floor on
+# counterfactual public additions) without altering Export3 or Export3_revised.
+Export3_pub2023_split <- build_table3(OWN_DEMOLITIONS_PUBLISHED,
+                                      published_2023_gross_split = TRUE)
+pub_split_val <- function(country_name, col_name) {
+  row <- Export3_pub2023_split %>% filter(Country == country_name)
+  stopifnot("Expected unique country row in Export3_pub2023_split" = nrow(row) == 1)
+  row[[col_name]][[1]]
+}
+stopifnot(
+  "2023 split row order must match Export3" =
+    identical(Export3_pub2023_split$Country, Export3$Country),
+  "2023 split totals must match Export3" =
+    isTRUE(all.equal(Export3_pub2023_split$`Calculated Total Additions`,
+                     Export3$`Calculated Total Additions`)),
+  "2023 UK private split must be 7,875,000" =
+    pub_split_val("United Kingdom", "Calculated Private Additions") == 7875000,
+  "2023 UK public split must be 4,358,000" =
+    pub_split_val("United Kingdom", "Calculated Public Additions") == 4358000,
+  "2023 UK tenure mix must be 64 : 36" =
+    pub_split_val("United Kingdom", "Private : Public Percentage of Additions") == "64 : 36",
+  "2023 Sweden private split must be 2,054,000" =
+    pub_split_val("Sweden", "Calculated Private Additions") == 2054000,
+  "2023 Sweden public split must be 82,300" =
+    pub_split_val("Sweden", "Calculated Public Additions") == 82300,
+  "2023 Switzerland public split must floor at -4,358,000" =
+    pub_split_val("Switzerland", "Calculated Public Additions") == -4358000,
+  "2023 Belgium public split must floor at -4,358,000" =
+    pub_split_val("Belgium", "Calculated Public Additions") == -4358000,
+  "2023 WEA private split must match 5.86m (5,859,000)" =
+    pub_split_val("Western European Average", "Calculated Private Additions") == 5859000,
+  "2023 WEA public split must match -1.60m (-1,605,000)" =
+    pub_split_val("Western European Average", "Calculated Public Additions") == -1605000
+)
+message("  Solved 2023 printed Table 3 private/public split verified (UK 7.875m/4.358m, SE 2.054m/82.3k, WEA 5.86m/-1.60m).")
 
 # ---- The revised table ------------------------------------------------------
 # The revision may only move the rows it touches: the countries added to the

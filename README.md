@@ -34,10 +34,12 @@ Requires `tidyverse`, `readxl`, `zoo`, `xts`, `lubridate`, `rlang`.
 Every published figure is asserted in the code, so the scripts **fail loudly** if they stop
 reproducing rather than drifting quietly from a report fixed in print.
 
-Two things are not reproduced. **Table 1** (dwelling sizes) came from a book, not this data, so
-there is nothing here to replicate. And Table 3's **private/public split** differs from the
-published version while its totals match exactly — the cause is narrowed to one step and documented
-at the top of `Counterfactual Replication.R`.
+Two things are not reproduced in the default outputs. **Table 1** (dwelling sizes) came from a book, not this data, so
+there is nothing here to replicate. And Table 3's default **private/public split** uses year-by-year demolition subtraction
+rather than the printed 2023 split (whose totals match on all 13 rows) — the exact cause of the printed 2023 split
+(omitting Stage 7 year-by-year demolition subtraction plus a zero floor on counterfactual public additions, which
+misallocated UK demolitions at comparator tenure shares) is documented and verified at the top and bottom of
+`Counterfactual Replication.R`.
 
 ## The data
 
